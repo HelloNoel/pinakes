@@ -1,0 +1,7 @@
+version: 1
+name: docs
+entries:
+  - name: Readme
+    kind: doc
+    path: README.md
+    path: OTHER.md

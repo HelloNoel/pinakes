@@ -1,0 +1,8 @@
+# Duplicate mapping keys MUST be rejected (SPEC §2.2); safe_load keeps the last.
+version: 1
+name: first
+name: second
+entries:
+  - name: Readme
+    kind: doc
+    path: README.md

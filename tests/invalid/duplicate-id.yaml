@@ -1,0 +1,5 @@
+version: 1
+name: docs
+entries:
+  - { id: guide, name: Guide, kind: doc, path: a.md }
+  - { id: guide, name: Other guide, kind: doc, path: b.md }

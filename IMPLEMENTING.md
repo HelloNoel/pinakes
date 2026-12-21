@@ -26,6 +26,13 @@ for the reference implementation live in
 6. Resolve credentials, including submodules, under the documented host rules.
    Missing explicitly configured credentials are errors. Do not resolve auth for
    file URLs. Resolve relative submodule remotes against their parent first.
+   Treat an index's `token_env` as a request: send a variable only to a host the
+   consumer's own configuration pairs with it. Refuse the credentials you select
+   or supply over `http://`, including redirects, unless allowed; disable or
+   scope ambient ones (`.netrc`, global request headers) where the transport
+   allows. Reject reads under any `.git` component, including through symlinks.
+   Authorize local `file://` repositories, including local submodules, from
+   consumer-side configuration rather than from an index.
 
 ## Submodule defaults
 
@@ -42,17 +49,17 @@ change. See the changelog for migration between revisions.
 
 ## Conformance checklist
 
-| Area        | Minimum verification                                                                                                                                        |
-| ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Parsing     | Both schemas, duplicate keys, nulls, unknown fields/kinds/versions                                                                                          |
-| References  | Branch/tag/commit selection, SHA-1/SHA-256 full IDs and prefixes, object-format length checks, ambiguity/non-commit rejection, immutable pins and hydration |
-| Paths       | Absolute/traversal rejection, symlink containment, repository-root semantics                                                                                |
-| Composition | Merge prefixes, duplicate IDs, cycles spanning index and merge edges                                                                                        |
-| Policy      | All ancestor restrictions retained; expanded argv matching; accepted exit codes                                                                             |
-| Processes   | Deadline covers execution and output collection; descendants cannot hang calls                                                                              |
-| Submodules  | Omission defaults to false; false skips nested acquisition; true recursively prepares it; cache identities keep the options separate                        |
-| Credentials | Explicit missing token fails; local URLs skip auth; submodules use resolved hosts                                                                           |
-| Caching     | Correct repository/ref/options identity; failed acquisition does not publish a partial clone                                                                |
+| Area        | Minimum verification                                                                                                                                               |
+| ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Parsing     | Both schemas, duplicate keys (index and registry), nulls, unknown fields/kinds/versions                                                                            |
+| References  | Branch/tag/commit selection, SHA-1/SHA-256 full IDs and prefixes, object-format length checks, ambiguity/non-commit rejection, immutable pins and hydration        |
+| Paths       | Absolute/traversal rejection, symlink containment, repository-root semantics                                                                                       |
+| Composition | Merge prefixes (nested compose outermost first), duplicate IDs, cycles spanning index and merge edges; slugs of `İ` and final `Σ`                                  |
+| Policy      | All ancestor restrictions retained, including a merged index's own; expanded argv matching; accepted exit codes                                                    |
+| Processes   | Deadline covers execution and output collection; descendants cannot hang calls                                                                                     |
+| Submodules  | Omission defaults to false; false skips nested acquisition; true recursively prepares it; cache identities keep the options separate                               |
+| Credentials | Explicit missing token fails; local URLs skip auth; submodules use resolved hosts; an index naming an unpaired host and variable fails before reading the variable |
+| Caching     | Correct repository/ref/options identity; failed acquisition does not publish a partial clone                                                                       |
 
 Run the shared schema cases and examples:
 

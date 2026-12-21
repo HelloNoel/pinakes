@@ -68,7 +68,8 @@ entries: # REQUIRED. Ordered list. May be empty.
 
 A consumer that encounters an unknown top-level field MUST reject the file.
 (This is intentionally strict: typos in author intent should fail loudly rather
-than silently.)
+than silently.) A consumer MUST also reject a mapping that contains the same key
+twice, in an index or a registry, rather than keeping either value.
 
 ### 2.3 Versioning
 
@@ -80,7 +81,10 @@ while retaining the format version. Each published revision must have a stable
 identifier and a [changelog entry](CHANGELOG.md) recording compatibility effects
 and supporting-consumer requirements. It should be available through an
 immutable repository commit or tag. Producers using new features should state
-the required revision; the format version alone does not identify it.
+the required revision; the format version alone does not identify it. Because
+consumers reject unknown fields, an index has no field for this: state the
+revision outside the index file (documentation or release notes), and write
+explicit values for any field whose default a revision changed.
 
 After finalization, incompatible changes require a new major format version.
 Editorial clarifications that change neither accepted inputs nor meaning do not
@@ -124,7 +128,17 @@ Kind-specific fields are defined in §3.2–3.5.
 
 When `id` is omitted, consumers MUST derive it from `name` by:
 
-1. Lowercasing each Unicode alphanumeric character.
+1. Lowercasing each alphanumeric character independently. A code point is
+   alphanumeric if it has the Unicode `Alphabetic` property or a `Numeric_Type`
+   other than `None` (Rust's `char::is_alphanumeric`). This is broader than the
+   General_Category letters and numbers: it includes some combining marks (such
+   as U+0345) and symbols (such as circled letters), which Python's
+   `str.isalnum` excludes. Lowercase with the Unicode default (full) lowercase
+   mapping and no context rules. Every code point of the mapping is kept, so `İ`
+   yields `i` followed by U+0307, and a final `Σ` yields `σ`, not `ς`. Consumers
+   use their own Unicode version; authors who need stable IDs across versions or
+   consumers SHOULD set `id`. Expected results for edge cases are in
+   [`tests/slugify.json`](./tests/slugify.json).
 2. Replacing every other character with `-`.
 3. Trimming leading/trailing `-`.
 
@@ -153,6 +167,12 @@ curated navigation leaf, not a file-access allow-list.
 Consumers MUST canonicalize `path` and verify it stays within the entry's repo
 root. Path-traversal attempts (`..`, absolute paths, symlink escapes) MUST be
 rejected.
+
+Consumers MUST NOT expose Git administrative data. Any read whose path has a
+component named `.git` (compared case-insensitively), or that resolves through a
+symlink to one, MUST be rejected. A checkout's `.git` holds remote URLs, which
+can embed credentials, and consumer-specific configuration; it is not
+documentation.
 
 ### 3.3 `index` entries
 
@@ -197,7 +217,13 @@ in this index's level as if written here. `merge` entries do not themselves have
 an `id` or appear in a consumer's view of the parent.
 
 If `prefix` is set, every merged entry's `id` becomes `prefix + original_id`.
-This disambiguates when a parent merges multiple sibling indexes.
+This disambiguates when a parent merges multiple sibling indexes. When a merged
+index itself merges another, prefixes compose outermost first: the outer prefix,
+then the inner prefix, then the original `id`.
+
+A merged index's `command_policy` applies to the entries it contributes, in
+addition to the policies of the merging index and its ancestors (§6). It does
+not apply to the merging index's other entries.
 
 Cycle detection: implementations MUST track repository identity (URL and Git
 reference) and normalized index path along the active ancestry. They MUST reject
@@ -246,12 +272,20 @@ repo:
 
 | Field        | Type   | Required | Notes                                                                                                                                                                                                                    |
 | ------------ | ------ | :------: | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `url`        | string |   yes    | Git URL. SSH (`git@host:org/repo.git`), HTTPS, and `file://` are valid.                                                                                                                                                  |
+| `url`        | string |   yes    | Git URL. SSH (`git@host:org/repo.git` or `ssh://`), HTTPS, and `file://` are valid.                                                                                                                                      |
 | `branch`     | string |    no    | Branch name. Mutually exclusive with `tag` and `commit`.                                                                                                                                                                 |
 | `tag`        | string |    no    | Tag name.                                                                                                                                                                                                                |
 | `commit`     | string |    no    | Full SHA-1 (40 characters) or SHA-256 (64 characters) commit ID, or an unambiguous prefix of at least 7 characters. The target repository determines the object format. **Pinned commits MUST never be auto-refreshed.** |
-| `token_env`  | string |    no    | Environment variable name to read an auth token from.                                                                                                                                                                    |
+| `token_env`  | string |    no    | Environment variable name to read an auth token from. In an index this is a request authorized under §7.                                                                                                                 |
 | `submodules` | bool   |    no    | Whether to recursively initialize submodules on clone or refresh. Default `false`.                                                                                                                                       |
+
+A `file://` URL names a repository on the consumer's machine. An index is
+authored by a third party, so a consumer MUST NOT read a local repository named
+only by an index. It MUST authorize each local repository through its own
+configuration, for example a registry root or an explicit allowlist, and MUST
+apply the same rule to local submodule remotes at every nesting depth, before
+acquiring each. An unauthorized reference MUST be an error for the affected
+entry. This specification defines no index field that grants this authorization.
 
 When `submodules` is omitted from a repository reference, consumers MUST treat
 it as `false`. This applies to both entry-level references and registry roots.
@@ -338,7 +372,8 @@ indexes:
 | `refresh`            | string |    no    | Either `never` or a duration string (`5m`, `1h`, `24h`, …). Overrides the consumer default throughout the index tree and all referenced repositories. |
 
 Registry **keys** are the names a consumer (or LLM) uses to address an index.
-They MUST be unique within a registry.
+They MUST be unique within a registry. Consumers MUST reject unknown fields in a
+registry, its entries, and their `repo` objects, as for indexes.
 
 Registry mappings MUST contain at least one index. Names MUST match
 `^[A-Za-z0-9][A-Za-z0-9_-]*$`. Refresh strings are case-insensitive `never` or
@@ -376,8 +411,7 @@ named POSIX classes such as `[[:alpha:]]` use ASCII definitions. Matching
 searches for a substring unless the author adds anchors. Consumers MUST reject
 unsupported syntax. Additional engine syntax MAY be supported, but authors using
 it sacrifice portability; shorthand classes such as `\w` and look-around are
-outside this portable subset. AIexandria additionally accepts Rust `regex` 1.x
-syntax.
+outside this portable subset.
 
 The flattened `argv` (joined by single spaces) MUST match every `allow` regex on
 the chain — root and every parent down to the entry. **Children narrow but never
@@ -395,7 +429,8 @@ Implementations MUST NOT invoke a shell to expand it.
 The chain's effective timeout is the **deepest supplied** `timeout_secs` on the
 chain (a child's value takes precedence over the parent's). If no level sets a
 timeout, implementations SHOULD apply a sane default (reference implementation:
-30 seconds).
+30 seconds). Only `allow` is intersect-only: a deeper `timeout_secs` may exceed
+an ancestor's. Consumers MAY enforce their own upper bound.
 
 The timeout covers process execution and collection of both output streams,
 including pipes held by descendants. On timeout consumers MUST stop waiting and
@@ -442,14 +477,35 @@ argument boundaries or that the selected program is safe.
 A consumer fetching repos MUST resolve credentials in the following order,
 stopping at the first match:
 
-1. The entry's `repo.token_env` (if set, must be present in the environment;
-   absence is an error, not a fallback).
+1. The entry's `repo.token_env`, if set and authorized (see below). The variable
+   must be present in the environment; absence is an error, not a fallback.
 2. A consumer-side host map (typically a separate config file) keyed by the
    URL's host. SSH URLs (`git@host:org/repo.git`) parse `host` from the part
-   before `:`.
-3. SSH agent (for `git@` URLs only).
+   before `:`; `ssh://[user@]host[:port]/path` URLs use the authority's host.
+3. The consumer's ordinary SSH authentication (for example an SSH agent), for
+   SSH URLs of either form.
 
 `file://` URLs require no auth and MUST skip resolution entirely.
+
+A `token_env` in an index is a **request**, not an authorization. Indexes are
+authored by third parties and choose the repository URLs they reference, so a
+consumer MUST NOT send the value of an environment variable to a host unless the
+consumer's own configuration authorizes that (host, variable) pair. A registry
+entry's `repo.token_env` and a host-map entry authorize their own pairs; the
+host and the variable must both match. An unauthorized request MUST be an error
+for the affected entry, reported before the variable is read or any network
+access occurs. It MUST NOT fall back to unauthenticated access or to a different
+credential.
+
+A consumer MUST NOT send credentials it selects or supplies (the sources above,
+and credential helpers it enables) over an unencrypted transport such as
+`http://`, including after a redirect from an encrypted one, unless its own
+configuration explicitly allows that repository. Loopback addresses MAY be
+exempt. Such an allowance MUST NOT be expressible in an index; this
+specification defines no field for it. Credentials that the underlying transport
+obtains from ambient configuration the consumer does not control (for example a
+`.netrc` file or globally configured request headers) are outside this
+requirement; consumers SHOULD disable or scope them where the transport allows.
 
 The host map's exact file location and shape is consumer-side configuration and
 not normative. A reference shape:
@@ -476,11 +532,21 @@ A **conforming consumer** MUST:
 
 - Reject indexes whose `version:` it does not recognize.
 - Reject indexes with unknown top-level or entry-level fields.
+- Reject duplicate mapping keys, explicit nulls, and duplicate sibling IDs after
+  `merge` flattening.
 - Detect `merge`/`index` cycles.
 - Enforce path-traversal protection on all `path:` fields.
 - Enforce the intersect-only command policy chain.
 - Treat pinned `commit:` refs as immutable.
 - Skip auth resolution for `file://` URLs.
+- Send an environment-variable credential only for a (host, variable) pair that
+  its own configuration authorizes, never one named only by an index.
+- Refuse to send credentials it selects or supplies over an unencrypted
+  transport unless its own configuration allows that repository.
+- Reject reads of Git administrative data (a `.git` path component, including
+  through symlinks).
+- Read a local `file://` repository only if its own configuration authorizes it,
+  never one named only by an index.
 
 A conforming consumer MAY:
 
